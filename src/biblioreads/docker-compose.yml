@@ -1,0 +1,130 @@
+# ============================================================
+# BiblioReads 4.7.0 for TOS 7 (#1060)
+# - Upstream: https://github.com/nesaku/BiblioReads
+#   (AGPL-3.0, see upstream-LICENSE.txt; GitHub API agrees,
+#   LICENSE text itself settles it: diff against the gnu.org
+#   canonical AGPL-3.0 text is only a missing trailing newline).
+#   Image definition is the separate repo
+#   https://github.com/nesaku/BiblioReads-Docker
+#   (docker/Dockerfile, built by GitHub Actions for
+#   linux/amd64 + linux/arm64/v8, tags latest + version).
+# - Image: nesaku/biblioreads:4.7.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-21: amd64
+#   204,001,845 B
+#   sha256:ace51481d3a823dcd8aff0bc4307cd3f9b52f1cb8a90fbd886a50dd18468b5af,
+#   arm64 205,833,379 B
+#   sha256:5fc36a41b93a9640bf2a73e136e40814c6b043f66fdd350f278487e30fc7cbb8;
+#   manifest index sha256:604cac3d13a0591c4864db4404fbfa852c4eccbadab31f24db7586b447e0437d.
+#   The version tag 4.7.0 is pinned; latest is prohibited.
+#   NOTE: 4.7.0 is a FLOATING tag. The publish workflow rebuilds
+#   from upstream main every 6h and re-pushes the same version
+#   tag, so its content can change without a version bump (the
+#   pool's sizes already differ from this measurement).
+#   Recheck the index digest before submitting.
+#   The latest GitHub release is v4.7.0 (2026-12-06), so the
+#   stable 4.7.0 is used. Recheck before submitting: if
+#   v4.7.1+ appears on GitHub, revisit the tag.
+# - License: AGPL-3.0 (LICENSE.txt, 34,522 B,
+#   sha256 4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b;
+#   diff against the gnu.org canonical text is only the missing
+#   trailing newline, verified 2026-12-21).
+# - Single container, one published port: Next.js web UI on 3000
+#   inside, 19675 on the NAS (the x-app-meta web port). Plain
+#   HTTP, no TLS.
+# - Data: NONE server-side (stateless by design). There is no
+#   database and no server-side storage: the user's library
+#   (saved books, authors, quotes) lives in each visitor's own
+#   browser (IndexedDB "library"), so no volume is mounted on
+#   purpose and deleting the app removes the server completely
+#   (browser-side library is cleared in the browser; see the
+#   .lang in all 26 languages). This follows the Bonjourr
+#   precedent (stateless app, no volumes). The server writes
+#   nothing: grep over pages/ utils/ components/ finds no
+#   fs.writeFile / mkdir / createWriteStream. The only
+#   runtime-write candidates are Next.js .next/cache (the
+#   .next tree is root-owned in the image, so uid 1000 may not
+#   be able to write it; next start only reads .next to boot)
+#   and /app/public/__ENV.js (mode 666 in the Dockerfile, so
+#   the node user can write it for runtime env injection).
+#   Boot check Phase A verifies startup is not blocked by the
+#   read-only .next tree.
+# - Non-root: the image itself runs as the node user
+#   (Dockerfile: USER node; node:alpine's node user, uid 1000
+#   by the official image's convention -- to be verified from
+#   the exported rootfs /etc/passwd in the boot check). This
+#   package sets user: "1000:1000" to match. There is no
+#   entrypoint script in the upstream repos; the image uses the
+#   base node:alpine docker-entrypoint.sh, which only execs the
+#   command (no file writes, no permission changes), so the
+#   stock entrypoint is used unchanged. No exemption (V1) is
+#   needed. There is no appdata volume, so the D18 pattern
+#   (review lab creating appdata root-owned) does not apply:
+#   there is no data directory for the lab to break. See
+#   research/terramaster-apps-1060.md section 4.
+# - Secrets (F10): no literal secret is baked into this file.
+#   There is no login at all, so there is no credential to
+#   generate or protect. The upstream default GraphQL API key
+#   is baked into the upstream source (public repo) and is used
+#   unchanged; its value is NOT reproduced in this file or in
+#   the research note.
+# - External connections (C8, see research section 6): the app's
+#   core function IS talking to Goodreads: every search or page
+#   view makes the server ask Goodreads for the data (Goodreads
+#   GraphQL API + HTML page scraping; the visitor's browser
+#   never contacts Goodreads directly). Cover images are fetched
+#   through this server (/api/image-proxy, gr-assets.com etc.)
+#   because NEXT_PUBLIC_IMAGE_PROXY=next is set here, so the
+#   default wsrv.nl image CDN is NOT used. Libby links the user
+#   pastes are resolved through Overdrive. The contact form is
+#   disabled (not enabled here). No telemetry (Next.js telemetry
+#   disabled in the image and repeated here); no update check
+#   exists in the upstream code.
+# - NEXT_PUBLIC_HOST_URL is deliberately NOT set: it is only
+#   used for og:image URLs, the contact-form success redirect
+#   and display links in the FAQ / privacy page, all of which
+#   fall back to http://localhost:3000 when unset. The NAS
+#   address is not known at package time, and a placeholder
+#   would generate broken links. See research section 4.
+# - Healthcheck: the image ships none (config blob verified),
+#   and node:alpine has no curl, so the compose defines a real
+#   probe with the app's own node runtime:
+#   node -e fetch('http://localhost:3000/api/status'). This is
+#   a real probe of the running app (GET /api/status returns
+#   200 {"status":"ok","version":"BiblioReads v4.7.0",...}),
+#   not a --version probe.
+# - /tmp is intentionally NOT bind-mounted: the image's own /tmp
+#   stays as-is; the app needs no temp directory.
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: nesaku/biblioreads:4.7.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - NEXT_TELEMETRY_DISABLED=1
+      - NEXT_PUBLIC_IMAGE_PROXY=next
+    ports:
+      - "19675:3000"
+    # No volumes on purpose: the server is stateless (no
+    # database, no server-side storage; see the header). The
+    # user's library lives in the visitor's browser.
+    # No entrypoint override: the stock entrypoint (base image
+    # docker-entrypoint.sh, execs npm start) needs no wrapper.
+    # Healthcheck: real probe of the running app via its own
+    # node runtime (no curl in node:alpine). GET /api/status
+    # returns 200 {"status":"ok",...} with no auth.
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/api/status').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 19675
+    protocol: http
